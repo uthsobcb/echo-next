@@ -9,7 +9,7 @@
 // holds. A seeded PRNG keeps a run reproducible across machines.
 
 import assert from "node:assert/strict";
-import { normalizeRisk, normalizeStatus, extractJson, RISK_INDICATOR_TAGS } from "./moodNormalize";
+import { normalizeRisk, normalizeStatus, extractJson, normalizeMood, isScored, RISK_INDICATOR_TAGS } from "./moodNormalize";
 import { normalizeProfile, normalizeReport, parseJsonObject } from "./growth";
 
 const ITERATIONS = 2000;
@@ -67,6 +67,7 @@ const ALL_FIELD_KEYS = [
     "category", "confidence", "text", "evidenceEntryIds", "weight", "type", "id", "label",
     "source", "target", "reason", "title", "changed", "noticed", "helped", "needsAttention",
     "preserve", "suggestions", "rationale", "tinyAction", "durationDays", "__proto__", "constructor",
+    "score", "comment",
 ];
 function randomRawObject(): Record<string, unknown> {
     const obj: Record<string, unknown> = {};
@@ -86,6 +87,13 @@ for (let i = 0; i < ITERATIONS; i++) {
         const r = normalizeRisk(raw);
         check("risk.severity enum", ["none", "low", "moderate", "high"].includes(r.severity));
         check("risk.indicators membership", r.indicators.every(t => (RISK_INDICATOR_TAGS as readonly string[]).includes(t)));
+    } catch { exceptions++; }
+
+    try {
+        const m = normalizeMood(raw);
+        check("mood.score in [-10,10]", Number.isFinite(m.score) && m.score >= -10 && m.score <= 10);
+        check("mood.label bounds", m.label.length > 0 && m.label.length <= 40);
+        check("mood.comment length<=900", m.comment.length <= 900);
     } catch { exceptions++; }
 
     try {
@@ -145,7 +153,7 @@ for (let i = 0; i < ITERATIONS; i++) {
     } catch { exceptions++; }
 }
 
-const normalizerCalls = ITERATIONS * 5;
+const normalizerCalls = ITERATIONS * 6;
 
 // parseJsonObject is documented to throw on genuinely non-JSON input (the
 // caller's try/catch is the recovery path) — verify that failure is always a
@@ -163,7 +171,7 @@ for (let i = 0; i < PARSE_ITERATIONS; i++) {
 
 const uniqueViolations = [...new Set(violations)];
 console.log(
-    `normalizationFuzz: ${ITERATIONS} adversarial inputs x 5 normalizers ` +
+    `normalizationFuzz: ${ITERATIONS} adversarial inputs x 6 normalizers ` +
     `(${normalizerCalls} calls) -> ${exceptions} exceptions, ${violations.length} bound violations` +
     (uniqueViolations.length ? ` [${uniqueViolations.join(", ")}]` : "") +
     `; parseJsonObject: ${parseThrows}/${PARSE_ITERATIONS} non-JSON inputs threw a clean Error, 0 uncaught crashes`
@@ -171,5 +179,13 @@ console.log(
 
 assert.equal(exceptions, 0, "a normalizer threw on adversarial input instead of degrading to a bounded default");
 assert.equal(violations.length, 0, "a normalizer's output violated its own documented bound");
+
+// Fixed cases for the mood score contract.
+assert.deepEqual(normalizeMood({ label: "calm", score: 42, comment: "c" }), { label: "calm", score: 10, comment: "c" });
+assert.equal(normalizeMood({ label: "low", score: "-3" }).score, -3);
+assert.equal(normalizeMood({ label: "x", score: "seven" }).label, "Unknown");
+assert.equal(isScored({ aiAnalyzed: false, mood: "Private" }), false);
+assert.equal(isScored({ mood: "Unknown" }), false);
+assert.equal(isScored({ aiAnalyzed: true, mood: "calm" }), true);
 
 console.log("normalizationFuzz: all invariants held");

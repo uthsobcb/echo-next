@@ -8,18 +8,7 @@ import { encrypt } from "@/app/lib/encryption";
 import { recordRiskFlagAndMaybeNotify } from "@/app/lib/safety";
 import { openrouter } from "@/app/lib/openrouter";
 import { checkAiQuota } from "@/app/lib/rateLimit";
-import { RISK_INDICATOR_TAGS, normalizeRisk, normalizeStatus, extractJson } from "@/app/lib/moodNormalize";
-
-const SUPPORT_MODES = ["listen", "reflect", "reframe", "act", "patterns", "support"] as const;
-type SupportMode = typeof SUPPORT_MODES[number];
-
-const SUPPORT_MODE_INSTRUCTIONS: Record<Exclude<SupportMode, "listen">, string> = {
-    reflect: "The comment should ask one warm, open reflective question. Do not give advice unless necessary for immediate safety.",
-    reframe: "The comment should offer one gentle alternative perspective without dismissing the writer's feelings.",
-    act: "The comment should suggest one very small, optional next step that can be done today.",
-    patterns: "The comment may name one tentative pattern visible in this entry, clearly framed as a possibility rather than a fact.",
-    support: "The comment should validate the feeling, offer one simple grounding step, and gently encourage reaching out to a trusted person or qualified professional when appropriate. Never imply that you replace human support.",
-};
+import { SUPPORT_MODES, SupportMode, moodSystemPrompt, normalizeRisk, normalizeStatus, extractJson, normalizeMood } from "@/app/lib/moodNormalize";
 
 export async function POST(req: Request) {
     try {
@@ -48,28 +37,7 @@ export async function POST(req: Request) {
 
 
 
-        const prompt = `You are an AI assistant specialized in mood analysis. Given a journal entry, you will determine the primary mood of the writer. Your response should be a JSON object with the following structure:
-  - \`mood\`: An object containing:
-  - \`label\`: A single, commonly used word that represents the overall emotional tone, avoiding complex or overly paraphrased terms.
-  - \`score\`: A numerical rating out of 10, where positive scores indicate positive mood, 0 means neutral negetive score indicated negative mode.
-  - \`comment\`: A supportive message based on the mood, offering suggestions for improvement if needed.
-    - \`todo\`: An array of objects, where each object represents a meaningful, actionable task identified in the journal entry—either explicitly stated or reasonably inferred. Only include tasks that seem important or relevant to the user's well-being or goals; it's not necessary to list everything.
-    Each task should follow this structure:
-            - \`todo\`: A clear, concise description of the task or goal.
-            - \`type\`: The category of the task (e.g., "mental health", "general", "work", "personal").
-            - \`status\`: The current status of the task, such as "pending", "completed", or "in progress".
-  - \`risk\`: A safety assessment for self-harm or suicidal thoughts. An object containing:
-    - \`severity\`: One of "none", "low", "moderate", "high", using this rubric:
-      - "none": No indication of self-harm or suicidal thoughts.
-      - "low": Passive hopelessness, worthlessness, or exhaustion with life (e.g. "I feel like giving up"), but no wish to die or self-harm.
-      - "moderate": Explicit suicidal ideation or self-harm urges without a specific plan, method, or timeline (e.g. "I think about not being here anymore", "I want to hurt myself").
-      - "high": Explicit intent, a plan, a method, a timeline, access to means, or a direct statement of wanting to end their life or harm themselves imminently.
-    - \`indicators\`: An array of zero or more tags chosen ONLY from this fixed list, whichever apply: ${JSON.stringify(RISK_INDICATOR_TAGS)}. Do not invent new tags and do not quote the journal text.
-    Be conservative: only assess above "none" when the text actually supports it, not for ordinary sadness or stress.
 
-Ensure the response is empathetic and concise.
-Support mode for this entry: ${supportMode}. ${supportMode === "listen" ? "Do not analyze this entry." : SUPPORT_MODE_INSTRUCTIONS[supportMode]}
-Analyze the following journal entry and provide the requested JSON response: "${content}"`;
 
 
         interface TodoItem {
@@ -90,7 +58,7 @@ Analyze the following journal entry and provide the requested JSON response: "${
                 messages: [
                     {
                         role: "system",
-                        content: prompt.replace(`Analyze the following journal entry and provide the requested JSON response: "${content}"`, "")
+                        content: moodSystemPrompt(supportMode)
                     },
                     {
                         role: "user",
@@ -112,11 +80,7 @@ Analyze the following journal entry and provide the requested JSON response: "${
                 : Array.isArray(raw.todos) ? raw.todos
                 : [];
 
-            if (raw.mood) {
-                parsedMood = raw.mood;
-            } else {
-                parsedMood = raw;
-            }
+            parsedMood = normalizeMood(raw.mood ?? raw);
 
             risk = normalizeRisk(raw.risk);
 

@@ -51,7 +51,8 @@ export async function recordRiskFlagAndMaybeNotify(params: {
                 createdAt: { $gte: windowStart },
             });
             triggerType = "threshold";
-            shouldNotify = recentFlagCount >= THRESHOLD_COUNT && !cooldownActive;
+            // +1: the flag being recorded now isn't inserted yet, and it counts.
+            shouldNotify = recentFlagCount + 1 >= THRESHOLD_COUNT && !cooldownActive;
         }
 
         await RiskAlertModel.create({

@@ -8,6 +8,7 @@ import { openrouter } from "@/app/lib/openrouter";
 import { checkAiQuota } from "@/app/lib/rateLimit";
 import { computeLinguisticMarkers } from "@/app/lib/linguisticMarkers";
 import { detectMoodTrend } from "@/app/lib/moodTrend";
+import { isScored } from "@/app/lib/moodNormalize";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -193,7 +194,9 @@ export async function GET(req: NextRequest) {
         };
 
         // ── Mood Timeline ──────────────────────────────────────────────────────
-        const moodTimeline = currentEntries.map(e => ({
+        // Listen-mode and failed-parse entries carry a placeholder score, not a measurement.
+        const scoredEntries = currentEntries.filter(isScored);
+        const moodTimeline = scoredEntries.map(e => ({
             day: getDayLabel(e.createdAt, tz),
             date: getLocalDateStr(e.createdAt, tz),
             mood: e.mood?.toLowerCase() ?? "",
@@ -276,22 +279,23 @@ export async function GET(req: NextRequest) {
         }
 
         // ── AI Insights ────────────────────────────────────────────────────────
-        const moodLabels = currentEntries.map(e => e.mood).filter(Boolean);
+        const moodLabels = scoredEntries.map(e => e.mood).filter(Boolean);
         const moodFreq: Record<string, number> = {};
         for (const m of moodLabels) moodFreq[m] = (moodFreq[m] ?? 0) + 1;
         const dominantMood = Object.entries(moodFreq).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "neutral";
         const moodSummary = `dominant mood this period is ${dominantMood}, average score ${moodLabels.length > 0
-            ? (currentEntries.reduce((s, e) => s + (e.score ?? 0), 0) / currentEntries.length).toFixed(1)
+            ? (scoredEntries.reduce((s, e) => s + (e.score ?? 0), 0) / scoredEntries.length).toFixed(1)
             : "0"
-            }/10 across ${totalEntries} entries`;
+            } on a -10..10 scale across ${scoredEntries.length} analyzed entries`;
 
         const aiInsights = await getAiInsights(userId, moodSummary, topTopics);
 
         // ── Mood Trend Signal (statistical, not LLM) ───────────────────────────
-        const moodTrend = detectMoodTrend(currentEntries.map(e => e.score ?? 0));
+        const moodTrend = detectMoodTrend(scoredEntries.map(e => e.score ?? 0));
 
         // ── Linguistic Signal (deterministic, not LLM) ─────────────────────────
-        const linguisticTimeline = decryptedEntries.map(e => ({
+        // Only entries the writer left open to analysis (listen mode opts out).
+        const linguisticTimeline = decryptedEntries.filter(e => e.allowGrowthAnalysis !== false).map(e => ({
             date: getLocalDateStr(e.createdAt, tz),
             ...computeLinguisticMarkers(e.content),
         }));
