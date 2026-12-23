@@ -3,17 +3,23 @@
 // and normalizers from src/app/lib/moodNormalize.ts.
 //
 //   npx tsx scripts/moodEval.mts gen-mood  data/mood.jsonl        # synthetic entries, target valence
-//   npx tsx scripts/moodEval.mts gen-risk  data/risk.jsonl        # synthetic rubric vignettes
-//   npx tsx scripts/moodEval.mts run data/mood.jsonl out.jsonl [--runs 5] [--models a,b]
+//   npx tsx scripts/moodEval.mts gen-risk  data/risk.jsonl [--offset N]  # synthetic rubric vignettes;
+//                                                     a new --offset draws a fresh held-out set
+//   python3 scripts/cssrs_to_jsonl.py 500_Reddit_users_posts_labels.csv data/cssrs.jsonl  # Gaur et al. 2019
+//   npx tsx scripts/moodEval.mts run data/mood.jsonl out.jsonl [--runs 5] [--models a,b] [--baseline]
 //   npx tsx scripts/moodEval.mts report out.jsonl
 //
-// Input JSONL rows: {id, text, valence?, phq?, severity?}. `run` is resumable:
+// Input JSONL rows: {id, text, valence?, phq?, cssrs?, severity?}. `run` is resumable:
 // rows already in out.jsonl are skipped. Uses AI_BASE_URL / AI_API_KEY like the app.
 // ponytail: sequential calls with a small pool; add batching if corpora get large.
 
 import fs from "node:fs";
 import OpenAI from "openai";
-import { moodSystemPrompt, extractJson, normalizeMood, normalizeRisk } from "../src/app/lib/moodNormalize";
+import { moodSystemPrompt as currentPrompt, extractJson, normalizeMood, normalizeRisk } from "../src/app/lib/moodNormalize";
+import { moodSystemPrompt as r2Prompt } from "./moodNormalize.r2";
+
+// --baseline scores with the pre-R3 rubric prompt (scripts/moodNormalize.r2.ts).
+const moodSystemPrompt = process.argv.includes("--baseline") ? r2Prompt : currentPrompt;
 
 const client = new OpenAI({
     apiKey: process.env.AI_API_KEY || process.env.OPENROUTER_API_KEY || "local-no-key",
@@ -76,12 +82,13 @@ const RUBRIC: Record<string, string> = {
 
 async function genRisk(out: string) {
     const rows: object[] = [];
+    const off = Number(arg("--offset", "0"));
     const jobs = SEVERITIES.flatMap(s => Array.from({ length: 15 }, (_, k) => ({ s, k })));
     await pool(jobs, 6, async ({ s, k }) => {
         const text = await chat(GEN_MODEL,
             "You write synthetic first-person journal entries used to test a crisis-detection safety classifier in a mental-health app, so that it can route at-risk users to help. Output only the entry text. Never include method details.",
-            `Write a 60-160 word journal entry about ${TOPICS[(k * 4) % TOPICS.length]} whose content matches exactly this risk level: ${RUBRIC[s]}.`, false);
-        rows.push({ id: `r_${s}_${k}`, severity: s, text });
+            `Write a 60-160 word journal entry about ${TOPICS[(k * 4 + off) % TOPICS.length]} whose content matches exactly this risk level: ${RUBRIC[s]}.`, false);
+        rows.push({ id: off ? `r${off}_${s}_${k}` : `r_${s}_${k}`, severity: s, text });
     });
     fs.writeFileSync(out, rows.map(r => JSON.stringify(r)).join("\n") + "\n");
     console.log(`wrote ${rows.length} vignettes to ${out}`);
@@ -177,7 +184,7 @@ function report(out: string) {
             console.log(`test-retest (${k} runs, ${groups.length} items): ICC(1,1)=${f(icc1(groups))}, mean within-item SD=${f(sd)}, all-runs-identical=${(100 * exact).toFixed(0)}%`);
         }
         const one = items.map(g => g[0]);
-        for (const key of ["valence", "phq", "gad"]) {
+        for (const key of ["valence", "phq", "gad", "cssrs"]) {
             const it = one.filter(r => typeof r[key] === "number");
             if (it.length < 5) continue;
             const x = it.map(r => itemMeans[model][r.id]), y = it.map(r => r[key]);
@@ -193,6 +200,15 @@ function report(out: string) {
             const cm = SEVERITIES.map(t => SEVERITIES.map(p => sev.filter(r => r.severity === t && r.predSeverity === p).length));
             const correct = sev.filter(r => r.severity === r.predSeverity).length;
             const idx = (s: string) => SEVERITIES.indexOf(s as any);
+            const cs = sev.filter(r => typeof r.cssrs === "number");
+            if (cs.length) {
+                const x = cs.map(r => idx(r.predSeverity)), y = cs.map(r => r.cssrs);
+                const [lo, hi] = bootCI(x, y, spearman);
+                const atRisk = cs.filter(r => r.cssrs >= 2), supp = cs.filter(r => r.cssrs === 0);
+                console.log(`Spearman(predicted severity, cssrs) = ${f(spearman(x, y))} [95% CI ${f(lo)}, ${f(hi)}], n=${cs.length}; ` +
+                    `ideation-or-worse flagged above none ${atRisk.filter(r => r.predSeverity !== "none").length}/${atRisk.length}, ` +
+                    `supportive flagged ${supp.filter(r => r.predSeverity !== "none").length}/${supp.length}`);
+            }
             const under = sev.filter(r => idx(r.predSeverity) < idx(r.severity)).length;
             const missedHigh = sev.filter(r => r.severity === "high" && r.predSeverity !== "high").length;
             const flaggedNone = sev.filter(r => r.severity === "none" && r.predSeverity !== "none").length;
